@@ -1,0 +1,27 @@
+# Environnements
+.venv/
+venv/
+ENV/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Base de données locale
+app.db
+*.sqlite3
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Logs
+*.log
+
+# Migrations (si générées)
+migrations/versions/*.pyc
+migrations/__pycache__/
