@@ -12,8 +12,19 @@ from app.database.database import engine, Base, SessionLocal
 from app.routers import auth, users
 from app.models import user as user_model
 from app.models import group as group_model, document as document_model
+from app.models import document_chunk as document_chunk_model  # ensure table is registered
 from app.models.user import User
 from app.core.security import get_password_hash
+
+# Activer l'extension pgvector AVANT de créer les tables
+try:
+    if engine.dialect.name == "postgresql":
+        with engine.connect() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            conn.commit()
+            print("[startup] Extension pgvector activée")
+except Exception as e:
+    print(f"[startup] Impossible d'activer l'extension pgvector: {e}")
 
 # Création des tables de la base de données
 Base.metadata.create_all(bind=engine)
@@ -50,6 +61,7 @@ app.include_router(
 # Routeurs groupes, documents et doc (extraction)
 from app.routers import groups as groups_router, documents as documents_router  # noqa: E402
 from app.routers import doc as doc_router  # noqa: E402
+from app.routers import rag as rag_router  # noqa: E402
 
 app.include_router(
     groups_router.router,
@@ -67,6 +79,13 @@ app.include_router(
     doc_router.router,
     prefix=f"{settings.API_V1_STR}",
     tags=["doc"],
+)
+
+# RAG endpoints
+app.include_router(
+    rag_router.router,
+    prefix=f"{settings.API_V1_STR}/rag",
+    tags=["rag"],
 )
 
 

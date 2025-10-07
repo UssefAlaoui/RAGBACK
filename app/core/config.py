@@ -18,7 +18,7 @@ class Settings(BaseSettings):
 
     # Serveur
     HOST: str = os.getenv("HOST", "0.0.0.0")
-    PORT: int = int(os.getenv("PORT", 8000))
+    PORT: int = int(os.getenv("PORT", 8182))
     DEBUG: bool = os.getenv("DEBUG", "true").lower() == "true"
 
     # CORS
@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     AUTO_CREATE_ADMIN: bool = os.getenv("AUTO_CREATE_ADMIN", "false").lower() == "true"
     ADMIN_EMAIL: str | None = os.getenv("ADMIN_EMAIL")
     ADMIN_PASSWORD: str | None = os.getenv("ADMIN_PASSWORD")
+
+    # OpenAI (RAG)
+    OPENAI_API_KEY: str | None = os.getenv("OPENAI_API_KEY")
+    OPENAI_EMBEDDING_MODEL: str = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
+    OPENAI_CHAT_MODEL: str = os.getenv("OPENAI_CHAT_MODEL", "gpt-4o-mini")
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
