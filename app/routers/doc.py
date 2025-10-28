@@ -1,6 +1,10 @@
 import re
 import fitz  # PyMuPDF
 import traceback
+import os
+import uuid
+from urllib.parse import unquote
+from pathlib import Path
 from fastapi import APIRouter, Query, HTTPException, Depends
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -11,6 +15,135 @@ from app.core.security import get_current_user
 
 router = APIRouter()
 
+def normalize_file_path(file_path: str) -> str:
+    """
+    Normalise un chemin de fichier pour qu'il fonctionne sur Windows et Linux.
+
+    Args:
+        file_path: Chemin d'origine (peut être URL-encodé ou avec file:///)
+
+    Returns:
+        str: Chemin absolu normalisé
+
+    Raises:
+        HTTPException: Si le fichier n'existe pas ou le chemin est invalide
+    """
+    try:
+        # 1. Décoder les caractères URL-encodés (ex: %20 -> espace)
+        decoded_path = unquote(file_path)
+
+        # 2. Supprimer le préfixe file:/// si présent
+        if decoded_path.startswith('file:///'):
+            decoded_path = decoded_path[8:]  # Supprimer 'file:///'
+        elif decoded_path.startswith('file://'):
+            decoded_path = decoded_path[7:]  # Supprimer 'file://'
+
+        # 3. Convertir en Path object pour une meilleure gestion cross-platform
+        path = Path(decoded_path)
+
+        # 4. Convertir en chemin absolu
+        if not path.is_absolute():
+            # Si c'est relatif, le rendre absolu depuis le répertoire de travail
+            path = Path.cwd() / path
+
+        # 5. Normaliser le chemin (résoudre les .. et .)
+        normalized_path = str(path.resolve())
+
+        # 6. Vérifier que le fichier existe
+        if not os.path.exists(normalized_path):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Fichier non trouvé: {normalized_path}"
+            )
+
+        # 7. Vérifier que c'est bien un fichier (pas un dossier)
+        if not os.path.isfile(normalized_path):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Le chemin ne pointe pas vers un fichier: {normalized_path}"
+            )
+
+        # 8. Vérifier l'extension PDF
+        if not normalized_path.lower().endswith('.pdf'):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Le fichier n'est pas un PDF: {normalized_path}"
+            )
+
+        return normalized_path
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Chemin de fichier invalide: {str(e)}"
+        )
+
+
+def ensure_output_directory(output_path: str) -> None:
+    """
+    S'assure que le dossier de sortie existe, le crée si nécessaire.
+
+    Args:
+        output_path: Chemin complet du fichier de sortie
+    """
+    output_dir = os.path.dirname(output_path)
+    os.makedirs(output_dir, exist_ok=True)
+
+
+def normalize_output_filename(filename: str) -> str:
+    """
+    Normalise le nom du fichier de sortie.
+
+    Args:
+        filename: Nom du fichier (peut inclure ou non l'extension .pdf)
+
+    Returns:
+        str: Nom du fichier normalisé avec extension .pdf
+    """
+    if not filename:
+        return None
+
+    # Supprimer l'extension si présente
+    name = Path(filename).stem
+
+    # Nettoyer le nom (supprimer les caractères invalides pour un nom de fichier)
+    import re
+    name = re.sub(r'[<>:"/\\|?*]', '_', name)
+
+    # S'assurer que le nom n'est pas vide
+    if not name.strip():
+        return None
+
+    return f"{name}.pdf"
+
+def normalize_output_directory(output_dir: str, fallback_dir: str) -> str:
+    """
+    Normalise le dossier de sortie.
+
+    Args:
+        output_dir: Dossier de sortie fourni (optionnel)
+        fallback_dir: Dossier de fallback si output_dir n'est pas fourni
+
+    Returns:
+        str: Chemin absolu du dossier de sortie
+    """
+    if not output_dir:
+        return fallback_dir
+
+    # Normaliser le chemin du dossier
+    path = Path(output_dir)
+
+    # Si c'est relatif, le rendre absolu depuis le répertoire de travail
+    if not path.is_absolute():
+        path = Path.cwd() / path
+
+    # Créer le dossier s'il n'existe pas
+    path.mkdir(parents=True, exist_ok=True)
+
+    return str(path.resolve())
+
 @router.post("/extract_reference/")
 async def extract_reference(
     file_path: str = Query(..., description="Chemin vers le fichier PDF"),
@@ -19,53 +152,65 @@ async def extract_reference(
     current_user: User = Depends(get_current_user)
 ):
     REFERENCE_REGEX = r"\[\d{7}/\d{2}\]"
-    
+
     if not re.fullmatch(REFERENCE_REGEX, target_reference):
         return JSONResponse(
             status_code=400,
             content={"error": f"La référence ne respecte pas le format {target_reference}"}
         )
 
-    doc = fitz.open(file_path)
-    results = []
+    try:
+        # Normaliser et valider le chemin du fichier
+        normalized_file_path = normalize_file_path(file_path)
 
-    for page_num, page in enumerate(doc, start=1):
-        text = page.get_text("text")
-        matches = list(re.finditer(REFERENCE_REGEX, text))
-        target_index = None
-        for i, match in enumerate(matches):
-            if match.group() == target_reference:
-                target_index = i
+        doc = fitz.open(normalized_file_path)
+        results = []
+
+        for page_num, page in enumerate(doc, start=1):
+            text = page.get_text("text")
+            matches = list(re.finditer(REFERENCE_REGEX, text))
+            target_index = None
+            for i, match in enumerate(matches):
+                if match.group() == target_reference:
+                    target_index = i
+                    break
+
+            if target_index is not None and target_index > 0:
+                prev_match = matches[target_index - 1]
+                target_match = matches[target_index]
+                text_between = text[prev_match.end():target_match.start()].strip()
+                line_count = len([line for line in text_between.splitlines() if line.strip() != ""])
+
+                results.append({
+                    "reference": target_reference,
+                    "page": page_num,
+                    "text": text_between,
+                    "line_count": line_count
+                })
+
+            # Optional: stop after finding the first match
+            if target_index is not None:
                 break
 
-        if target_index is not None and target_index > 0:
-            prev_match = matches[target_index - 1]
-            target_match = matches[target_index]
-            text_between = text[prev_match.end():target_match.start()].strip()
-            line_count = len([line for line in text_between.splitlines() if line.strip() != ""])
+        doc.close()
 
-            results.append({
-                "reference": target_reference,
-                "page": page_num,
-                "text": text_between,
-                "line_count": line_count
-            })
+        if not results:
+            return JSONResponse(
+                status_code=404,
+                content={"message": f"Référence {target_reference} non trouvée dans le document."}
+            )
 
-        # Optional: stop after finding the first match
-        if target_index is not None:
-            break
+        return {
+            "file": normalized_file_path,
+            "reference": target_reference,
+            "occurrences": results
+        }
 
-    if not results:
-        return JSONResponse(
-            status_code=404,
-            content={"message": f"Référence {target_reference} non trouvée dans le document."}
-        )
-
-    return {
-        "file": file_path,
-        "reference": target_reference,
-        "occurrences": results
-    }
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
 
 # === Extract References from PDF Pages ===
 @router.post("/extract_all_references_page/")
@@ -76,7 +221,10 @@ async def extract_all_references_page(
 ):
     REFERENCE_REGEX = r"\[\d{7}/\d{2}\]"
     try:
-        doc = fitz.open(file_path)
+        # Normaliser et valider le chemin du fichier
+        normalized_file_path = normalize_file_path(file_path)
+
+        doc = fitz.open(normalized_file_path)
         results = []
         for page_num, page in enumerate(doc, start=1):
             text = page.get_text("text")
@@ -86,18 +234,118 @@ async def extract_all_references_page(
                     "reference": match.group(),
                     "page": page_num
                 })
-        
+
         doc.close()  # Fermer le document
-        
+
         if not results:
             return JSONResponse(
                 status_code=404,
                 content={"message": "Aucune référence trouvée dans le document."}
             )
         return {
-            "file": file_path,
+            "file": normalized_file_path,
             "references": results
         }
+    except HTTPException:
+        raise
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/extract_pages/")
+async def extract_pages(
+    file_path: str = Query(..., description="Chemin vers le fichier PDF source"),
+    page_number: int = Query(..., description="Numéro de la page à extraire (1-indexed)"),
+    output_filename: str = Query(None, description="Nom du nouveau fichier PDF (optionnel)"),
+    output_dir: str = Query(None, description="Dossier de destination (optionnel)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Extrait la première page et une page spécifique d'un PDF pour créer un nouveau PDF.
+
+    Args:
+        file_path: Chemin vers le fichier PDF source
+        page_number: Numéro de la page à extraire (commence à 1)
+        output_filename: Nom du nouveau fichier PDF (optionnel, généré automatiquement si non fourni)
+        output_dir: Dossier de destination (optionnel, utilise le dossier source si non fourni)
+
+    Returns:
+        dict: Informations sur le nouveau fichier créé
+    """
+    try:
+        # Normaliser et valider le chemin du fichier
+        normalized_file_path = normalize_file_path(file_path)
+
+        # Ouvrir le document PDF
+        doc = fitz.open(normalized_file_path)
+        total_pages = len(doc)
+
+        # Valider le numéro de page
+        if page_number < 1 or page_number > total_pages:
+            doc.close()
+            raise HTTPException(
+                status_code=400,
+                detail=f"Numéro de page invalide. Le document contient {total_pages} pages (1-{total_pages})"
+            )
+
+        # Créer un nouveau document PDF
+        new_doc = fitz.open()
+
+        # Ajouter la première page (index 0)
+        first_page = doc[0]
+        new_doc.insert_pdf(doc, from_page=0, to_page=0)
+
+        # Ajouter la page spécifiée (index page_number - 1)
+        specified_page_index = page_number - 1
+        new_doc.insert_pdf(doc, from_page=specified_page_index, to_page=specified_page_index)
+
+        # Fermer le document original
+        doc.close()
+
+        # Générer ou utiliser le nom du fichier de sortie
+        if output_filename:
+            # Utiliser le nom fourni par l'utilisateur
+            final_filename = normalize_output_filename(output_filename)
+            if not final_filename:
+                # Fallback si le nom fourni est invalide
+                file_name = os.path.basename(normalized_file_path)
+                name_without_ext = os.path.splitext(file_name)[0]
+                final_filename = f"{name_without_ext}_pages_1_{page_number}_{str(uuid.uuid4())[:8]}.pdf"
+        else:
+            # Générer un nom automatique
+            file_name = os.path.basename(normalized_file_path)
+            name_without_ext = os.path.splitext(file_name)[0]
+            unique_id = str(uuid.uuid4())[:8]
+            final_filename = f"{name_without_ext}_pages_1_{page_number}_{unique_id}.pdf"
+
+        # Déterminer le dossier de sortie
+        source_dir = os.path.dirname(normalized_file_path)
+        final_output_dir = normalize_output_directory(output_dir, source_dir)
+
+        # Chemin complet du fichier de sortie
+        new_file_path = os.path.join(final_output_dir, final_filename)
+
+        # S'assurer que le dossier de sortie existe
+        ensure_output_directory(new_file_path)
+
+        # Sauvegarder le nouveau PDF
+        new_doc.save(new_file_path)
+        new_doc.close()
+
+        return {
+            "message": "Nouveau PDF créé avec succès",
+            "original_file": normalized_file_path,
+            "pages_extracted": [1, page_number],
+            "new_file_path": new_file_path,
+            "output_filename": final_filename,
+            "output_directory": final_output_dir,
+            "total_pages_original": total_pages,
+            "total_pages_new": 2
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Erreur lors de l'extraction: {str(e)}")

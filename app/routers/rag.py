@@ -7,6 +7,9 @@ import traceback
 import tempfile
 from typing import List
 from pathlib import Path
+from datetime import datetime
+
+from app.schemas.chat import AskResponse
 
 import fitz  # PyMuPDF
 from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException
@@ -19,31 +22,16 @@ from app.core.config import settings
 from app.core.security import get_current_user
 from app.database.database import get_db
 from app.models.user import User
+from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
+from app.models.source import Source
+from app.models.chat import Chat
+from app.models.chat_message import ChatMessage
 
 router = APIRouter()
 
 
-# === Get Available Sources Endpoint ===
-@router.get("/sources/")
-async def get_sources(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """Récupère la liste des sources disponibles dans la base de données"""
-    try:
-        sources = db.query(DocumentChunk.source).distinct().all()
-        source_list = [s[0] for s in sources]
-        return JSONResponse({
-            "sources": source_list,
-            "count": len(source_list)
-        })
-    except Exception as e:
-        traceback.print_exc()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Erreur lors de la récupération des sources: {str(e)}"
-        )
+# Supprimé : l'endpoint /sources/ est maintenant dans sources_router
 
 
 # === Text extraction ===
@@ -103,12 +91,19 @@ def get_embedding(text: str) -> List[float]:
 @router.post("/upload-files/")
 async def upload_files(
     files: list[UploadFile] = File(...),
-    source: str = Form(...),
+    source_id: int = Form(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     try:
         created = 0
+        created_documents: list[dict] = []
+
+        # Validate source existence
+        source = db.query(Source).filter(Source.id == source_id).first()
+        if not source:
+            raise HTTPException(status_code=404, detail="Source non trouvée")
+
         for file in files:
             # Cross-platform: fonctionne sur Windows et Linux
             temp_dir = tempfile.gettempdir()
@@ -124,6 +119,26 @@ async def upload_files(
                 f.write(content)
 
             try:
+                # Créer l'entrée Document avec métadonnées
+                doc = Document(
+                    title=safe_filename,
+                    source_id=source_id,
+                    uploaded_by=current_user.id,
+                    filename=safe_filename,
+                    mime_type=file.content_type if hasattr(file, "content_type") else None,
+                    file_size=len(content) if content is not None else None,
+                )
+                db.add(doc)
+                db.commit()
+                db.refresh(doc)
+                created_documents.append({
+                    "id": doc.id,
+                    "title": doc.title,
+                    "source_id": doc.source_id,
+                    "source_name": source.name,
+                    "filename": doc.filename,
+                })
+
                 # Extraire le texte du PDF
                 text = extract_text(temp_path)
                 
@@ -136,7 +151,10 @@ async def upload_files(
                     # Vérifier si le chunk existe déjà
                     exists = (
                         db.query(DocumentChunk)
-                        .filter(DocumentChunk.doc_hash == doc_hash)
+                        .filter(
+                            DocumentChunk.doc_hash == doc_hash,
+                            DocumentChunk.document_id == doc.id,
+                        )
                         .first()
                     )
                     if exists:
@@ -149,12 +167,12 @@ async def upload_files(
                     row = DocumentChunk(
                         doc_hash=doc_hash,
                         content=ch,
-                        source=source,  # Source dans un champ séparé
                         meta={
                             "filename": file.filename,
                             "uploaded_by": getattr(current_user, "email", None),
                         },
                         embedding=embedding,
+                        document_id=doc.id,
                     )
                     db.add(row)
                     created += 1
@@ -172,6 +190,7 @@ async def upload_files(
         return {
             "status": "success",
             "inserted_chunks": created,
+            "documents_created": created_documents,
             "message": f"{created} chunks insérés avec succès"
         }
         
@@ -183,12 +202,12 @@ async def upload_files(
             detail=f"Erreur lors du traitement des fichiers: {str(e)}"
         )
 
-
 # === Ask a Question Endpoint ===
-@router.post("/ask/")
+@router.post("/ask/", response_model=AskResponse)
 async def ask_question(
     question: str = Form(...),
-    source: str = Form(...),  # Paramètre OBLIGATOIRE pour filtrer par source
+    source_id: int = Form(...),  # Filtrage par id de source
+    chat_id: int = Form(None),  # ID de conversation existante (optionnel)
     top_k: int = Form(3),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -196,31 +215,89 @@ async def ask_question(
     try:
         if top_k <= 0 or top_k > 50:
             top_k = 3
-            
+
+        # Vérifier l'existence de la source
+        source = db.query(Source).filter(Source.id == source_id).first()
+        if not source:
+            return JSONResponse({
+                "answer": f"Aucune source trouvée pour l'id {source_id}",
+                "contexts": [],
+                "num_chunks_found": 0,
+                "filtered_by_source_id": source_id,
+                "source_name": "",
+                "chat_id": None,
+                "message_id": None
+            })
+
+        # Gestion de la conversation
+        chat = None
+        if chat_id:
+            # Vérifier que la conversation existe et appartient à l'utilisateur
+            chat = db.query(Chat).filter(
+                Chat.id == chat_id,
+                Chat.user_id == current_user.id,
+                Chat.source_id == source_id
+            ).first()
+            if not chat:
+                return JSONResponse({
+                    "answer": f"Conversation {chat_id} non trouvée ou accès non autorisé",
+                    "contexts": [],
+                    "num_chunks_found": 0,
+                    "filtered_by_source_id": source_id,
+                    "source_name": source.name,
+                    "chat_id": None,
+                    "message_id": None
+                })
+        else:
+            # Créer une nouvelle conversation
+            chat_title = f"Chat avec {source.name} - {question[:50]}..."
+            chat = Chat(
+                title=chat_title,
+                user_id=current_user.id,
+                source_id=source_id
+            )
+            db.add(chat)
+            db.commit()
+            db.refresh(chat)
+
+        # Sauvegarder la question comme message
+        question_message = ChatMessage(
+            content=question,
+            message_type="question",
+            chat_id=chat.id,
+            user_id=current_user.id
+        )
+        db.add(question_message)
+        db.commit()
+        db.refresh(question_message)
+
         # Générer l'embedding de la question
         q_emb = get_embedding(question)
-        
-        # Recherche de similarité avec pgvector UNIQUEMENT dans la source spécifiée
+
+        # Recherche de similarité dans les documents de cette source
         results: List[DocumentChunk] = (
             db.query(DocumentChunk)
-            .filter(DocumentChunk.source == source)  
+            .join(Document)
+            .filter(Document.source_id == source_id)
             .order_by(DocumentChunk.embedding.l2_distance(q_emb))
             .limit(top_k)
             .all()
         )
-        
-        # Si aucun chunk trouvé pour cette source, retourner une erreur
+
         if not results:
             return JSONResponse({
-                "answer": f"Aucun document trouvé pour la source '{source}'. Veuillez vérifier que des documents ont été uploadés avec cette source.",
+                "answer": f"Aucun chunk trouvé pour la source id {source_id}.",
                 "contexts": [],
                 "num_chunks_found": 0,
-                "filtered_by_source": source
+                "filtered_by_source_id": source_id,
+                "source_name": source.name,
+                "chat_id": chat.id,
+                "message_id": question_message.id
             })
-        
+
         # Construire le contexte
         context_text = "\n\n".join([r.content for r in results])
-        
+
         # Préparer les messages pour OpenAI
         messages = [
             {
@@ -237,35 +314,72 @@ async def ask_question(
                 ),
             },
         ]
-        
+
         # Appel à OpenAI
         client = _get_client()
-        chat = client.chat.completions.create(
+        chat_completion = client.chat.completions.create(
             model=settings.OPENAI_CHAT_MODEL,
             messages=messages,
             temperature=0.2,
         )
-        
-        answer = chat.choices[0].message.content if chat.choices else ""
-        
-        # Préparer les contextes avec la source
+
+        answer = chat_completion.choices[0].message.content if chat_completion.choices else ""
+
+        # Préparer les métadonnées de la réponse
+        metadata = {
+            "contexts_used": len(results),
+            "source_id": source_id,
+            "source_name": source.name,
+            "top_k": top_k,
+            "model": settings.OPENAI_CHAT_MODEL,
+            "chunks": [
+                {
+                    "content": r.content[:200] + "..." if len(r.content) > 200 else r.content,
+                    "document_id": r.document_id,
+                    "filename": (r.meta or {}).get("filename"),
+                }
+                for r in results
+            ]
+        }
+
+        # Sauvegarder la réponse comme message
+        answer_message = ChatMessage(
+            content=answer,
+            message_type="answer",
+            chat_id=chat.id,
+            user_id=current_user.id,  # La réponse est aussi liée à l'utilisateur
+            message_metadata=json.dumps(metadata)
+        )
+        db.add(answer_message)
+
+        # Mettre à jour la date de modification de la conversation
+        chat.updated_at = datetime.utcnow()
+
+        db.commit()
+
+        # Préparer les contextes avec des infos document
         contexts = []
         for r in results:
             context_info = {
-                "source": r.source,
                 "content": r.content[:200] + "..." if len(r.content) > 200 else r.content,
-                **(r.meta or {})
+                "document_id": r.document_id,
+                "filename": (r.meta or {}).get("filename"),
+                "uploaded_by": (r.meta or {}).get("uploaded_by"),
             }
             contexts.append(context_info)
-        
-        return JSONResponse({
-            "answer": answer,
-            "contexts": contexts,
-            "num_chunks_found": len(results),
-            "filtered_by_source": source if source else "all"
-        })
-        
+
+        return AskResponse(
+            answer=answer,
+            contexts=contexts,
+            num_chunks_found=len(results),
+            filtered_by_source_id=source_id,
+            source_name=source.name,
+            chat_id=chat.id,
+            message_id=answer_message.id
+        )
+
     except Exception as e:
+        db.rollback()
         traceback.print_exc()
         raise HTTPException(
             status_code=500,

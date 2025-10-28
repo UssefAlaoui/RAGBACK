@@ -11,8 +11,11 @@ from app.core.config import settings
 from app.database.database import engine, Base, SessionLocal
 from app.routers import auth, users
 from app.models import user as user_model
-from app.models import group as group_model, document as document_model
+from app.models import document as document_model
 from app.models import document_chunk as document_chunk_model  # ensure table is registered
+from app.models import source as source_model  # ensure table is registered
+from app.models import chat as chat_model  # ensure table is registered
+from app.models import chat_message as chat_message_model  # ensure table is registered
 from app.models.user import User
 from app.core.security import get_password_hash
 
@@ -58,15 +61,25 @@ app.include_router(
     tags=["users"]
 )
 
-# Routeurs groupes, documents et doc (extraction)
-from app.routers import groups as groups_router, documents as documents_router  # noqa: E402
+# Routeurs documents et doc (extraction)
+from app.routers import sources as sources_router  # noqa: E402
+from app.routers import documents as documents_router  # noqa: E402
 from app.routers import doc as doc_router  # noqa: E402
 from app.routers import rag as rag_router  # noqa: E402
+from app.routers import chat as chat_router  # noqa: E402
+from app.routers import stats as stats_router  # noqa: E402
+
+# Inclure le routeur des statistiques
+app.include_router(
+    stats_router.router,
+    prefix=f"{settings.API_V1_STR}/stats",
+    tags=["statistiques"],
+)
 
 app.include_router(
-    groups_router.router,
-    prefix=f"{settings.API_V1_STR}/groups",
-    tags=["groups"],
+    sources_router.router,
+    prefix=f"{settings.API_V1_STR}/sources",
+    tags=["sources"],
 )
 app.include_router(
     documents_router.router,
@@ -86,6 +99,13 @@ app.include_router(
     rag_router.router,
     prefix=f"{settings.API_V1_STR}/rag",
     tags=["rag"],
+)
+
+# Chat endpoints
+app.include_router(
+    chat_router.router,
+    prefix=f"{settings.API_V1_STR}/chats",
+    tags=["chats"],
 )
 
 

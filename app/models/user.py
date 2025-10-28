@@ -13,11 +13,10 @@ class User(Base):
     hashed_password = Column(String(255), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    last_login = Column(DateTime, nullable=True)  # Dernière connexion de l'utilisateur
     role = Column(String(50), default="user", nullable=False)  # 'user' ou 'admin'
 
-    # Relation N-N avec Group (table d'association définie dans app.models.group)
-    groups = relationship(
-        "Group",
-        secondary="user_groups",
-        back_populates="users",
-    )
+    # Relations
+    uploaded_documents = relationship("Document", back_populates="uploader")
+    chats = relationship("Chat", back_populates="user", cascade="all, delete-orphan")
+    chat_messages = relationship("ChatMessage", back_populates="user", cascade="all, delete-orphan")
