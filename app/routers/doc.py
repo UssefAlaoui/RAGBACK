@@ -5,7 +5,7 @@ import os
 import uuid
 from urllib.parse import unquote
 from pathlib import Path
-from fastapi import APIRouter, Query, HTTPException, Depends
+from fastapi import APIRouter, Query, HTTPException, Depends, Body
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -252,76 +252,113 @@ async def extract_all_references_page(
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
+from pydantic import BaseModel, Field
+from typing import List
+
+class PDFPageExtraction(BaseModel):
+    file_path: str = Field(..., description="Chemin vers le fichier PDF")
+    page_number: int = Field(..., description="Numéro de la page à extraire (1-indexed)", ge=1)
+
+class ExtractPagesRequest(BaseModel):
+    files: List[PDFPageExtraction] = Field(..., description="Liste des fichiers et pages à extraire")
+    output_filename: str = Field(..., description="Nom du fichier PDF de sortie")
+    output_dir: str = Field(..., description="Dossier de destination")
+
 @router.post("/extract_pages/")
 async def extract_pages(
-    file_path: str = Query(..., description="Chemin vers le fichier PDF source"),
-    page_number: int = Query(..., description="Numéro de la page à extraire (1-indexed)"),
-    output_filename: str = Query(None, description="Nom du nouveau fichier PDF (optionnel)"),
-    output_dir: str = Query(None, description="Dossier de destination (optionnel)"),
+    request: ExtractPagesRequest = Body(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     """
-    Extrait la première page et une page spécifique d'un PDF pour créer un nouveau PDF.
+    Extrait la première page et une page spécifique de plusieurs fichiers PDF
+    pour créer un nouveau PDF consolidé.
 
     Args:
-        file_path: Chemin vers le fichier PDF source
-        page_number: Numéro de la page à extraire (commence à 1)
-        output_filename: Nom du nouveau fichier PDF (optionnel, généré automatiquement si non fourni)
-        output_dir: Dossier de destination (optionnel, utilise le dossier source si non fourni)
+        request: Objet contenant:
+            - files: Liste de fichiers PDF avec leurs pages à extraire
+            - output_filename: Nom du fichier PDF de sortie
+            - output_dir: Dossier de destination
 
     Returns:
         dict: Informations sur le nouveau fichier créé
     """
     try:
-        # Normaliser et valider le chemin du fichier
-        normalized_file_path = normalize_file_path(file_path)
-
-        # Ouvrir le document PDF
-        doc = fitz.open(normalized_file_path)
-        total_pages = len(doc)
-
-        # Valider le numéro de page
-        if page_number < 1 or page_number > total_pages:
-            doc.close()
+        # Vérifier qu'il y a au moins un fichier
+        if not request.files or len(request.files) == 0:
             raise HTTPException(
                 status_code=400,
-                detail=f"Numéro de page invalide. Le document contient {total_pages} pages (1-{total_pages})"
+                detail="Aucun fichier spécifié"
             )
 
-        # Créer un nouveau document PDF
+        # Créer un nouveau document PDF pour le résultat final
         new_doc = fitz.open()
+        
+        extraction_details = []
+        total_pages_added = 0
 
-        # Ajouter la première page (index 0)
-        first_page = doc[0]
-        new_doc.insert_pdf(doc, from_page=0, to_page=0)
+        # Traiter chaque fichier PDF
+        for idx, file_info in enumerate(request.files, 1):
+            try:
+                # Normaliser et valider le chemin du fichier
+                normalized_file_path = normalize_file_path(file_info.file_path)
 
-        # Ajouter la page spécifiée (index page_number - 1)
-        specified_page_index = page_number - 1
-        new_doc.insert_pdf(doc, from_page=specified_page_index, to_page=specified_page_index)
+                # Ouvrir le document PDF
+                doc = fitz.open(normalized_file_path)
+                total_pages = len(doc)
 
-        # Fermer le document original
-        doc.close()
+                # Valider le numéro de page spécifique
+                if file_info.page_number < 1 or file_info.page_number > total_pages:
+                    doc.close()
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Fichier {idx} ({os.path.basename(normalized_file_path)}): "
+                               f"Numéro de page invalide ({file_info.page_number}). "
+                               f"Le document contient {total_pages} pages (1-{total_pages})"
+                    )
 
-        # Générer ou utiliser le nom du fichier de sortie
-        if output_filename:
-            # Utiliser le nom fourni par l'utilisateur
-            final_filename = normalize_output_filename(output_filename)
-            if not final_filename:
-                # Fallback si le nom fourni est invalide
-                file_name = os.path.basename(normalized_file_path)
-                name_without_ext = os.path.splitext(file_name)[0]
-                final_filename = f"{name_without_ext}_pages_1_{page_number}_{str(uuid.uuid4())[:8]}.pdf"
-        else:
-            # Générer un nom automatique
-            file_name = os.path.basename(normalized_file_path)
-            name_without_ext = os.path.splitext(file_name)[0]
+                pages_extracted = []
+                
+                # Extraire la première page (index 0)
+                new_doc.insert_pdf(doc, from_page=0, to_page=0)
+                pages_extracted.append(1)
+                total_pages_added += 1
+
+                # Extraire la page spécifique si elle est différente de la page 1
+                specified_page_index = file_info.page_number - 1
+                if file_info.page_number > 1:
+                    new_doc.insert_pdf(doc, from_page=specified_page_index, to_page=specified_page_index)
+                    pages_extracted.append(file_info.page_number)
+                    total_pages_added += 1
+
+                # Fermer le document
+                doc.close()
+
+                extraction_details.append({
+                    "file": normalized_file_path,
+                    "filename": os.path.basename(normalized_file_path),
+                    "total_pages": total_pages,
+                    "pages_extracted": pages_extracted,
+                    "page_count": len(pages_extracted)
+                })
+
+            except HTTPException:
+                raise
+            except Exception as e:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Erreur lors du traitement du fichier {idx} ({file_info.file_path}): {str(e)}"
+                )
+
+        # Normaliser le nom du fichier de sortie
+        final_filename = normalize_output_filename(request.output_filename)
+        if not final_filename:
+            # Fallback si le nom fourni est invalide
             unique_id = str(uuid.uuid4())[:8]
-            final_filename = f"{name_without_ext}_pages_1_{page_number}_{unique_id}.pdf"
+            final_filename = f"extracted_{unique_id}.pdf"
 
-        # Déterminer le dossier de sortie
-        source_dir = os.path.dirname(normalized_file_path)
-        final_output_dir = normalize_output_directory(output_dir, source_dir)
+        # Normaliser le dossier de sortie
+        final_output_dir = normalize_output_directory(request.output_dir, os.getcwd())
 
         # Chemin complet du fichier de sortie
         new_file_path = os.path.join(final_output_dir, final_filename)
@@ -335,13 +372,12 @@ async def extract_pages(
 
         return {
             "message": "Nouveau PDF créé avec succès",
-            "original_file": normalized_file_path,
-            "pages_extracted": [1, page_number],
+            "files_processed": len(request.files),
+            "extraction_details": extraction_details,
             "new_file_path": new_file_path,
             "output_filename": final_filename,
             "output_directory": final_output_dir,
-            "total_pages_original": total_pages,
-            "total_pages_new": 2
+            "total_pages_extracted": total_pages_added
         }
 
     except HTTPException:

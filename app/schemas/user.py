@@ -26,7 +26,12 @@ class UserUpdate(BaseModel):
 
 class UserRead(UserBase):
     id: int
-    created_at: datetime
+    credat: datetime
+    creusr: Optional[int] = None
+    upddat: Optional[datetime] = None
+    updusr: Optional[int] = None
+    creator_email: Optional[str] = None
+    updater_email: Optional[str] = None
 
 
 class UserLogin(BaseModel):

@@ -31,7 +31,6 @@ from app.models.chat_message import ChatMessage
 router = APIRouter()
 
 
-# Supprimé : l'endpoint /sources/ est maintenant dans sources_router
 
 
 # === Text extraction ===
@@ -124,6 +123,7 @@ async def upload_files(
                     title=safe_filename,
                     source_id=source_id,
                     uploaded_by=current_user.id,
+                    creusr=current_user.id,
                     filename=safe_filename,
                     mime_type=file.content_type if hasattr(file, "content_type") else None,
                     file_size=len(content) if content is not None else None,
@@ -203,24 +203,41 @@ async def upload_files(
         )
 
 # === Ask a Question Endpoint ===
+def get_chat_history(db: Session, chat_id: int, context_length: int = 5) -> List[dict]:
+    """Récupère l'historique des messages d'un chat"""
+    messages = db.query(ChatMessage).filter(
+        ChatMessage.chat_id == chat_id
+    ).order_by(ChatMessage.created_at.desc()).limit(context_length * 2).all()
+    
+    # Inverser pour avoir l'ordre chronologique
+    return [
+        {"role": "user" if msg.message_type == "question" else "assistant", "content": msg.content}
+        for msg in reversed(messages)
+    ]
+
 @router.post("/ask/", response_model=AskResponse)
 async def ask_question(
     question: str = Form(...),
     source_id: int = Form(...),  # Filtrage par id de source
     chat_id: int = Form(None),  # ID de conversation existante (optionnel)
     top_k: int = Form(3),
+    context_length: int = Form(5),  # Nombre de messages précédents à inclure
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     try:
         if top_k <= 0 or top_k > 50:
             top_k = 3
+            
+        # Vérifier que context_length est valide
+        if context_length < 0 or context_length > 20:
+            context_length = 5
 
         # Vérifier l'existence de la source
         source = db.query(Source).filter(Source.id == source_id).first()
         if not source:
             return JSONResponse({
-                "answer": f"Aucune source trouvée pour l'id {source_id}",
+                "answer": f"Source avec l'ID {source_id} non trouvée.",
                 "contexts": [],
                 "num_chunks_found": 0,
                 "filtered_by_source_id": source_id,
@@ -231,35 +248,38 @@ async def ask_question(
 
         # Gestion de la conversation
         chat = None
-        if chat_id:
-            # Vérifier que la conversation existe et appartient à l'utilisateur
-            chat = db.query(Chat).filter(
-                Chat.id == chat_id,
-                Chat.user_id == current_user.id,
-                Chat.source_id == source_id
-            ).first()
-            if not chat:
-                return JSONResponse({
-                    "answer": f"Conversation {chat_id} non trouvée ou accès non autorisé",
-                    "contexts": [],
-                    "num_chunks_found": 0,
-                    "filtered_by_source_id": source_id,
-                    "source_name": source.name,
-                    "chat_id": None,
-                    "message_id": None
-                })
-        else:
+        if not chat_id:
             # Créer une nouvelle conversation
-            chat_title = f"Chat avec {source.name} - {question[:50]}..."
             chat = Chat(
-                title=chat_title,
+                source_id=source_id,
                 user_id=current_user.id,
-                source_id=source_id
+                title=f"Chat avec {source.name}"
             )
             db.add(chat)
             db.commit()
             db.refresh(chat)
-
+        else:
+            # Vérifier que la conversation existe et appartient à l'utilisateur
+            chat = db.query(Chat).filter(
+                Chat.id == chat_id,
+                Chat.user_id == current_user.id
+            ).first()
+            if not chat:
+                raise HTTPException(status_code=404, detail="Conversation non trouvée")
+        
+        # Récupérer l'historique des messages de la conversation
+        chat_history = []
+        if chat.id:  
+            # Récupérer les N derniers messages de la conversation
+            previous_messages = db.query(ChatMessage).filter(
+                ChatMessage.chat_id == chat.id
+            ).order_by(ChatMessage.created_at.desc()).limit(context_length * 2).all()
+            
+            # Construire le contexte à partir de l'historique
+            for msg in reversed(previous_messages):  
+                role = "user" if msg.message_type == "question" else "assistant"
+                chat_history.append({"role": role, "content": msg.content})
+        
         # Sauvegarder la question comme message
         question_message = ChatMessage(
             content=question,
@@ -295,25 +315,27 @@ async def ask_question(
                 "message_id": question_message.id
             })
 
-        # Construire le contexte
-        context_text = "\n\n".join([r.content for r in results])
-
-        # Préparer les messages pour OpenAI
-        messages = [
-            {
-                "role": "system",
-                "content": "Tu es un assistant utile. Réponds en français en te basant uniquement sur le contexte fourni."
-            },
-            {
-                "role": "user",
-                "content": (
-                    "Utilise le contexte suivant pour répondre à la question.\n\n"
-                    f"CONTEXTE:\n{context_text}\n\n"
-                    f"QUESTION: {question}\n\n"
-                    "Si l'information n'est pas dans le contexte, dis-le clairement."
-                ),
-            },
-        ]
+        # Préparer le contexte des documents
+        context_str = "\n\n".join([f"Extrait pertinent {i+1}: {res.content}" for i, res in enumerate(results)])
+        
+        # Préparer le système prompt avec le contexte des documents
+        system_prompt = (
+            "Tu es un assistant utile. Réponds en français en te basant sur le contexte fourni.\n\n"
+            "Contexte des documents :\n"
+            f"{context_str}\n\n"
+            "Si la réponse ne se trouve pas dans le contexte, indique que tu ne sais pas. "
+            "Sois concis et précis dans tes réponses."
+        )
+        
+        # Préparer les messages pour l'API OpenAI avec l'historique
+        messages = [{"role": "system", "content": system_prompt}]
+        
+        # Ajouter l'historique de conversation
+        for msg in chat_history:
+            messages.append({"role": msg["role"], "content": msg["content"]})
+            
+        # Ajouter la question actuelle
+        messages.append({"role": "user", "content": question})
 
         # Appel à OpenAI
         client = _get_client()
@@ -321,6 +343,7 @@ async def ask_question(
             model=settings.OPENAI_CHAT_MODEL,
             messages=messages,
             temperature=0.2,
+            max_tokens=1000,
         )
 
         answer = chat_completion.choices[0].message.content if chat_completion.choices else ""

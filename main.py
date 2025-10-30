@@ -16,6 +16,7 @@ from app.models import document_chunk as document_chunk_model  # ensure table is
 from app.models import source as source_model  # ensure table is registered
 from app.models import chat as chat_model  # ensure table is registered
 from app.models import chat_message as chat_message_model  # ensure table is registered
+from app.models import habilitation as habilitation_model  # ensure tables are registered
 from app.models.user import User
 from app.core.security import get_password_hash
 
@@ -106,6 +107,13 @@ app.include_router(
     chat_router.router,
     prefix=f"{settings.API_V1_STR}/chats",
     tags=["chats"],
+)
+
+# Habilitations endpoints
+from app.routers import habilitations as habilitations_router  # noqa: E402
+app.include_router(
+    habilitations_router.router,
+    prefix=f"{settings.API_V1_STR}",
 )
 
 

@@ -39,7 +39,7 @@ def get_dashboard_stats(
     
     # 2. Nouveaux utilisateurs ce mois-ci
     new_users_this_month = db.query(User).filter(
-        User.created_at >= one_month_ago
+        User.credat >= one_month_ago
     ).count()
     
     # 3. Utilisateurs actifs ce mois-ci (ayant une date de dernière connexion)
@@ -62,7 +62,7 @@ def get_dashboard_stats(
     
     # 7. Documents ajoutés ce mois-ci
     documents_this_month = db.query(Document).filter(
-        Document.created_at >= one_month_ago
+        Document.credat >= one_month_ago
     ).count()
     
     # 8. Nombre total de documents
@@ -72,7 +72,7 @@ def get_dashboard_stats(
     storage_used_this_month = db.query(
         func.coalesce(func.sum(Document.file_size), 0)
     ).filter(
-        Document.created_at >= one_month_ago
+        Document.credat >= one_month_ago
     ).scalar() or 0
     
     # 10. Stockage total utilisé (en octets)

@@ -25,5 +25,10 @@ class SourceUpdate(BaseModel):
 class SourceRead(SourceBase):
     id: int
     is_active: bool
-    created_at: datetime
+    credat: datetime
+    creusr: Optional[int] = None
+    upddat: Optional[datetime] = None
+    updusr: Optional[int] = None
+    creator_email: Optional[str] = None
+    updater_email: Optional[str] = None
     documents: List[DocumentRead] = []

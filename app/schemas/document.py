@@ -29,5 +29,10 @@ class DocumentUpdate(BaseModel):
 
 class DocumentRead(DocumentBase):
     id: int
-    created_at: datetime
+    credat: datetime
+    creusr: Optional[int] = None
+    upddat: Optional[datetime] = None
+    updusr: Optional[int] = None
     uploaded_by: Optional[int] = None
+    creator_email: Optional[str] = None
+    updater_email: Optional[str] = None
