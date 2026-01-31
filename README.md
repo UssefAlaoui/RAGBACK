@@ -316,4 +316,3 @@ Les contributions sont les bienvenues ! N'hésitez pas à ouvrir une issue ou un
 
 ## 📄 Licence
 
-[À compléter selon votre licence]
