@@ -3,6 +3,7 @@ Modèles de données de l'application.
 """
 
 from .user import User
+from .user_permission import UserPermission
 from .source import Source
 from .document import Document
 from .document_chunk import DocumentChunk

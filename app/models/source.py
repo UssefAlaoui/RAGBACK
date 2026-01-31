@@ -25,3 +25,4 @@ class Source(Base):
     # Relations
     documents = relationship("Document", back_populates="source", cascade="all, delete-orphan")
     chats = relationship("Chat", back_populates="source", cascade="all, delete-orphan")
+    discourses = relationship("Discourse", back_populates="source", cascade="all, delete-orphan")

@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, BigInteger
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, BigInteger, Text
 from sqlalchemy.orm import relationship
 
 from app.database.database import Base
@@ -28,6 +28,7 @@ class Document(Base):
     filename = Column(String(255), nullable=True)
     mime_type = Column(String(100), nullable=True)
     file_size = Column(BigInteger, nullable=True)
+    file_hash = Column(String(64), nullable=True, index=True)  # Hash SHA256 du contenu du fichier
 
     # Relationship to chunks; cascade delete to remove chunks when document is deleted
     chunks = relationship(

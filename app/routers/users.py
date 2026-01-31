@@ -5,7 +5,9 @@ from sqlalchemy.orm import Session
 
 from app.database.database import get_db
 from app.models.user import User
+from app.models.user_permission import UserPermission
 from app.schemas.user import UserCreate, UserUpdate, UserRead
+from app.schemas.user_permission import UserPermission as UserPermissionSchema, UserPermissionCreate, UserPermissionUpdate
 from app.core.security import get_password_hash
 from app.core.security import get_current_user, require_roles
 
@@ -129,3 +131,139 @@ def delete_user(
     db.delete(user)
     db.commit()
     return None
+
+
+# Routes pour les permissions utilisateur
+@router.get("/{user_id}/permissions", response_model=List[UserPermissionSchema])
+async def get_user_permissions(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Récupère les permissions d'un utilisateur spécifique"""
+    # Vérifier que l'utilisateur existe
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Utilisateur non trouvé"
+        )
+    
+    permissions = db.query(UserPermission).filter(UserPermission.user_id == user_id).all()
+    return permissions
+
+
+@router.post("/{user_id}/permissions", response_model=UserPermissionSchema)
+async def create_user_permission(
+    user_id: int,
+    permission_data: UserPermissionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Crée une nouvelle permission pour un utilisateur"""
+    # Vérifier que l'utilisateur existe
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Utilisateur non trouvé"
+        )
+    
+    # Vérifier que la permission n'existe pas déjà
+    existing_permission = db.query(UserPermission).filter(
+        UserPermission.user_id == user_id,
+        UserPermission.menu_item == permission_data.menu_item
+    ).first()
+    
+    if existing_permission:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cette permission existe déjà pour cet utilisateur"
+        )
+    
+    # Créer la permission
+    permission = UserPermission(
+        user_id=user_id,
+        menu_item=permission_data.menu_item,
+        can_access=permission_data.can_access,
+        creusr=current_user.id
+    )
+    
+    db.add(permission)
+    db.commit()
+    db.refresh(permission)
+    
+    return permission
+
+
+@router.patch("/{user_id}/permissions/{menu_item}", response_model=UserPermissionSchema)
+async def update_user_permission(
+    user_id: int,
+    menu_item: str,
+    permission_data: UserPermissionUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Met à jour une permission utilisateur"""
+    # Vérifier que l'utilisateur existe
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Utilisateur non trouvé"
+        )
+    
+    # Récupérer la permission existante
+    permission = db.query(UserPermission).filter(
+        UserPermission.user_id == user_id,
+        UserPermission.menu_item == menu_item
+    ).first()
+    
+    if not permission:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Permission non trouvée"
+        )
+    
+    # Mettre à jour la permission
+    permission.can_access = permission_data.can_access
+    permission.updusr = current_user.id
+    
+    db.commit()
+    db.refresh(permission)
+    
+    return permission
+
+
+@router.delete("/{user_id}/permissions/{menu_item}")
+async def delete_user_permission(
+    user_id: int,
+    menu_item: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Supprime une permission utilisateur"""
+    # Vérifier que l'utilisateur existe
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Utilisateur non trouvé"
+        )
+    
+    # Récupérer la permission existante
+    permission = db.query(UserPermission).filter(
+        UserPermission.user_id == user_id,
+        UserPermission.menu_item == menu_item
+    ).first()
+    
+    if not permission:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Permission non trouvée"
+        )
+    
+    db.delete(permission)
+    db.commit()
+    
+    return {"detail": "Permission supprimée avec succès"}

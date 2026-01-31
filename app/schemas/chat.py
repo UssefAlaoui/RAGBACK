@@ -63,6 +63,12 @@ class ChatListRead(BaseModel):
 
 
 # Schema for the enhanced ask endpoint that returns chat info
+class AskRequest(BaseModel):
+    question: str
+    source_id: Optional[int] = None
+    chat_id: Optional[int] = None
+
+
 class AskResponse(BaseModel):
     answer: str
     contexts: List[dict]
@@ -75,3 +81,7 @@ class AskResponse(BaseModel):
     model_config = {
         "from_attributes": True
     }
+
+
+# Alias for compatibility
+ChatListResponse = ChatListRead

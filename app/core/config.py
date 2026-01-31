@@ -33,6 +33,14 @@ class Settings(BaseSettings):
 
     # Base de données (PostgreSQL via .env)
     DATABASE_URL: str  # obligatoire, doit être fourni via l'environnement/.env
+    SQLALCHEMY_DATABASE_URI: str | None = None
+
+    @model_validator(mode='after')
+    def set_sqlalchemy_database_uri(self) -> 'Settings':
+        """Définit l'URI de la base de données SQLAlchemy à partir de DATABASE_URL."""
+        if not self.SQLALCHEMY_DATABASE_URI:
+            self.SQLALCHEMY_DATABASE_URI = self.DATABASE_URL
+        return self
 
     # Authentification JWT
     SECRET_KEY: str  # obligatoire, doit être fourni via l'environnement/.env
@@ -51,6 +59,19 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str | None = os.getenv("OPENAI_API_KEY")
     OPENAI_EMBEDDING_MODEL: str = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
     OPENAI_CHAT_MODEL: str = os.getenv("OPENAI_CHAT_MODEL", "gpt-4o-mini")
+    OPENAI_SUMMARY_PROMPT_VERSION: str = "v1"
+
+    # Discourse Settings
+    DISCOURSE_SUMMARY_MIN_WORDS: int = 200
+    DISCOURSE_SUMMARY_MAX_WORDS: int = 300
+    DISCOURSE_EMBEDDING_MODEL: str = "text-embedding-3-small"
+    DISCOURSE_EMBEDDING_DIMENSION: int = 1536
+    DISCOURSE_BATCH_SIZE: int = 10
+    DISCOURSE_TEMPERATURE: float = 0.1
+
+    # Vector Search Settings
+    VECTOR_SEARCH_TOP_K: int = 5
+    VECTOR_SEARCH_MIN_CONFIDENCE: float = 0.5
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

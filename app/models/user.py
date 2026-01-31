@@ -29,3 +29,4 @@ class User(Base):
     uploaded_documents = relationship("Document", foreign_keys="[Document.uploaded_by]", back_populates="uploader")
     chats = relationship("Chat", back_populates="user", cascade="all, delete-orphan")
     chat_messages = relationship("ChatMessage", back_populates="user", cascade="all, delete-orphan")
+    permissions = relationship("UserPermission", foreign_keys="UserPermission.user_id", back_populates="user", cascade="all, delete-orphan")
